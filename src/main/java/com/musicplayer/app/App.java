@@ -1,6 +1,7 @@
 package com.musicplayer.app;
 
 import com.musicplayer.app.controller.PlayerController;
+import com.musicplayer.app.manager.LibraryManager;
 import com.musicplayer.app.model.Track;
 import java.io.File;
 import java.util.List;
@@ -13,6 +14,7 @@ import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.scene.media.MediaPlayer;
+import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 import javafx.util.Duration;
@@ -20,6 +22,7 @@ import javafx.util.Duration;
 public class App extends Application {
 
     private final PlayerController player = new PlayerController();
+    private final LibraryManager libraryManager = new LibraryManager();
 
     private Label trackLabel;
     private Label timeLabel;
@@ -30,37 +33,31 @@ public class App extends Application {
 
     @Override
     public void start(Stage stage) {
-        // --- Назва поточного треку ---
-        trackLabel = new Label("Оберіть файл для відтворення");
+        trackLabel = new Label("Оберіть файл або папку");
         trackLabel.setStyle("-fx-font-size: 14px;");
 
         // --- Список треків ---
         playlistView = new ListView<>(player.getPlaylist());
+        playlistView.setPrefHeight(200);
+
         playlistView.setCellFactory(list ->
             new ListCell<Track>() {
                 {
-                    // Підписуємось на зміну currentIndex — блок виконується
-                    // при створенні клітинки і живе разом з нею
                     player
                         .currentIndexProperty()
-                        .addListener((obs, old, newVal) -> updateSelected());
-                }
-
-                private void updateSelected() {
-                    // Перемальовуємо тільки якщо клітинка видима
-                    if (!isEmpty()) updateItem(getItem(), false);
+                        .addListener((obs, old, newVal) -> {
+                            if (!isEmpty()) updateItem(getItem(), false);
+                        });
                 }
 
                 @Override
                 protected void updateItem(Track track, boolean empty) {
                     super.updateItem(track, empty);
-
                     if (empty || track == null) {
                         setText(null);
                         setStyle("");
                         return;
                     }
-
                     if (getIndex() == player.getCurrentIndex()) {
                         setText("▶  " + track.toString());
                         setStyle("-fx-font-weight: bold;");
@@ -71,45 +68,43 @@ public class App extends Application {
                 }
             }
         );
-        playlistView.setPrefHeight(200);
 
-        // Подвійний клік на треку — відтворити
         playlistView.setOnMouseClicked(e -> {
             if (e.getClickCount() == 2) {
                 int index = playlistView.getSelectionModel().getSelectedIndex();
-                if (index >= 0) playTrackAt(index);
+                if (index >= 0) player.playTrack(index);
             }
         });
 
-        // --- Прогрес-бар ---
+        // --- Прогрес ---
         progressSlider = new Slider(0, 1, 0);
         HBox.setHgrow(progressSlider, Priority.ALWAYS);
-
         progressSlider.setOnMousePressed(e -> isSeeking = true);
         progressSlider.setOnMouseReleased(e -> {
             player.seek(progressSlider.getValue());
             isSeeking = false;
         });
 
-        // --- Час ---
         timeLabel = new Label("0:00 / 0:00");
         timeLabel.setMinWidth(90);
 
         // --- Кнопки ---
-        Button openButton = new Button("📂");
+        Button openFileButton = new Button("📄 Файл");
+        Button openFolderButton = new Button("📁 Папка");
         Button prevButton = new Button("⏮");
         playButton = new Button("▶");
         Button nextButton = new Button("⏭");
         Button stopButton = new Button("⏹");
-
-        // --- Гучність ---
         Slider volumeSlider = new Slider(0, 1, 0.7);
         volumeSlider.setPrefWidth(80);
+
+        // --- Рядок відкриття ---
+        HBox openBar = new HBox(8, openFileButton, openFolderButton);
+        openBar.setPadding(new Insets(0, 16, 0, 16));
 
         // --- Рядок керування ---
         HBox controls = new HBox(
             8,
-            openButton,
             prevButton,
             playButton,
             nextButton,
@@ -122,17 +117,13 @@ public class App extends Application {
         controls.setAlignment(Pos.CENTER_LEFT);
         controls.setPadding(new Insets(8, 16, 8, 16));
 
-        // --- Логіка кнопок ---
-        openButton.setOnAction(e -> openFiles(stage));
-        prevButton.setOnAction(e -> {
-            player.playPrevious();
-            playButton.setText("⏸");
-        });
+        // --- Логіка ---
+        openFileButton.setOnAction(e -> openFiles(stage));
+        openFolderButton.setOnAction(e -> openFolder(stage));
+
+        prevButton.setOnAction(e -> player.playPrevious());
         playButton.setOnAction(e -> togglePlayPause());
-        nextButton.setOnAction(e -> {
-            player.playNext();
-            playButton.setText("⏸");
-        });
+        nextButton.setOnAction(e -> player.playNext());
         stopButton.setOnAction(e -> {
             player.stop();
             playButton.setText("▶");
@@ -146,18 +137,16 @@ public class App extends Application {
                 player.setVolume(val.doubleValue())
             );
 
-        // --- Callbacks від PlayerController ---
+        // --- Callbacks ---
         player.setOnTrackChanged(() ->
             Platform.runLater(() -> {
                 Track current = player.getCurrentTrack();
                 if (current == null) return;
                 trackLabel.setText(current.toString());
                 playButton.setText("⏸");
-                // Підсвічуємо поточний трек у списку
                 playlistView
                     .getSelectionModel()
                     .select(player.getCurrentIndex());
-                // playlistView.refresh();
                 bindProgress();
             })
         );
@@ -167,20 +156,17 @@ public class App extends Application {
         );
 
         // --- Layout ---
-        VBox root = new VBox(12, trackLabel, playlistView, controls);
+        VBox root = new VBox(12, trackLabel, playlistView, openBar, controls);
         root.setPadding(new Insets(16));
 
-        Scene scene = new Scene(root, 660, 400);
+        Scene scene = new Scene(root, 660, 420);
         stage.setTitle("Music Player");
         stage.setScene(scene);
         stage.setOnCloseRequest(e -> player.shutdown());
         stage.show();
     }
 
-    public static void main(String[] args) {
-        launch(args);
-    }
-
+    // Відкриття окремих файлів
     private void openFiles(Stage stage) {
         FileChooser fc = new FileChooser();
         fc.setTitle("Обрати музичні файли");
@@ -194,26 +180,61 @@ public class App extends Application {
             )
         );
 
-        // showOpenMultipleDialog — дозволяє вибрати кілька файлів
         List<File> files = fc.showOpenMultipleDialog(stage);
         if (files == null || files.isEmpty()) return;
 
         List<Track> tracks = files
             .stream()
-            .map(f -> new Track(f.getAbsolutePath()))
+            .map(libraryManager::fileToTrack)
             .collect(Collectors.toList());
 
-        player.addTracks(tracks);
-
-        // Якщо нічого не грало — починаємо з першого доданого
-        if (player.getCurrentIndex() < 0) {
-            playTrackAt(player.getPlaylist().size() - tracks.size());
-        }
+        addTracksAndPlay(tracks);
     }
 
-    private void playTrackAt(int index) {
-        player.playTrack(index);
-        // onTrackChanged callback оновить UI
+    // Відкриття цілої папки
+    private void openFolder(Stage stage) {
+        DirectoryChooser dc = new DirectoryChooser();
+        dc.setTitle("Обрати папку з музикою");
+
+        File folder = dc.showDialog(stage);
+        if (folder == null) return;
+
+        // Сканування у фоновому потоці — папка може бути великою
+        javafx.concurrent.Task<List<Track>> scanTask =
+            new javafx.concurrent.Task<List<Track>>() {
+                @Override
+                protected List<Track> call() {
+                    return libraryManager.scanFolder(folder, true);
+                }
+            };
+
+        scanTask.setOnSucceeded(e -> {
+            List<Track> tracks = scanTask.getValue();
+            if (tracks.isEmpty()) {
+                showInfo(
+                    "Папка порожня",
+                    "У вибраній папці не знайдено аудіофайлів."
+                );
+                return;
+            }
+            addTracksAndPlay(tracks);
+        });
+
+        scanTask.setOnFailed(e ->
+            showInfo("Помилка", "Не вдалось прочитати папку.")
+        );
+
+        new Thread(scanTask).start();
+    }
+
+    private void addTracksAndPlay(List<Track> tracks) {
+        if (tracks == null || tracks.isEmpty()) return;
+        int startIndex = player.getPlaylist().size();
+        player.addTracks(tracks);
+        // Якщо нічого не грало — починаємо з першого доданого
+        if (player.getCurrentIndex() < 0) {
+            player.playTrack(startIndex);
+        }
     }
 
     private void togglePlayPause() {
@@ -230,9 +251,7 @@ public class App extends Application {
             if (isSeeking) return;
             Duration total = mediaPlayer.getTotalDuration();
             if (total == null || total.isUnknown()) return;
-
-            double progress = now.toSeconds() / total.toSeconds();
-            progressSlider.setValue(progress);
+            progressSlider.setValue(now.toSeconds() / total.toSeconds());
             timeLabel.setText(formatTime(now) + " / " + formatTime(total));
         });
     }
@@ -240,5 +259,19 @@ public class App extends Application {
     private String formatTime(Duration d) {
         int s = (int) d.toSeconds();
         return String.format("%d:%02d", s / 60, s % 60);
+    }
+
+    private void showInfo(String title, String message) {
+        Platform.runLater(() -> {
+            Alert alert = new Alert(Alert.AlertType.INFORMATION);
+            alert.setTitle(title);
+            alert.setHeaderText(null);
+            alert.setContentText(message);
+            alert.showAndWait();
+        });
+    }
+
+    public static void main(String[] args) {
+        launch(args);
     }
 }
